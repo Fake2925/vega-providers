@@ -1,7 +1,7 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -e
 
-# Exact case-sensitive names in your preferred order
+# Your 27 selected providers in exact display order
 KEEP=(
   "4khdhub"
   "hdhub4u"
@@ -35,34 +35,30 @@ KEEP=(
 echo "Fetching latest changes from Zenda-Cross/vega-providers..."
 git fetch upstream main
 
-# Sync shared helper files/extractors required for building
-SHARED=(
-  "extractors"
-  "aniskip.ts"
-  "formatSeasonLinks.ts"
-  "getBaseUrl.ts"
-  "getCinemetaMeta.ts"
-  "headers.ts"
-  "hlsDownloadOptions.ts"
-  "netMirrorCommon.ts"
-  "providerContext.ts"
-  "providerErrors.ts"
-  "theintrodb.ts"
-  "tracking.ts"
-  "types.ts"
+# Sync the 4 essential root files (package.json and package-lock.json are intentionally skipped)
+ROOT_FILES=(
+  "urls.json"
+  "build-bundled.js"
+  "provider-build-metadata.js"
+  "tsconfig.json"
 )
-
-for s in "${SHARED[@]}"; do
-  git checkout upstream/main -- "providers/$s" 2>/dev/null || true
+for rf in "${ROOT_FILES[@]}"; do
+  git checkout upstream/main -- "$rf" 2>/dev/null || true
 done
 
-# Grab upstream manifest.json
+# Sync extractors folder and all top-level .ts helper files inside providers/ (existing + newly added)
+git checkout upstream/main -- "providers/extractors" 2>/dev/null || true
+for f in $(git ls-tree --name-only upstream/main providers/ | grep '\.ts$'); do
+  git checkout upstream/main -- "$f" 2>/dev/null || true
+done
+
+# Download upstream manifest to temporary file (uses ./ instead of /tmp for Termux compatibility)
 git show upstream/main:manifest.json > ./upstream_manifest.json
 
-# Keep any custom providers already in your local manifest.json that are NOT in KEEP
+# Preserve any custom providers you added that are NOT in KEEP
 KEEP_JSON=$(printf '%s\n' "${KEEP[@]}" | jq -R . | jq -s .)
 if [ -f manifest.json ]; then
-  CUSTOM=$(jq --argjson keep "$KEEP_JSON" '[.[] | select(.value as $v | $keep | index($v) | not)]' manifest.json)
+  CUSTOM=$(jq --argjson keep "$KEEP_JSON" 'map(select(.value as $v | ($keep | index($v)) == null))' manifest.json)
 else
   CUSTOM="[]"
 fi
@@ -73,14 +69,13 @@ echo "[]" > ./ordered_manifest.json
 for p in "${KEEP[@]}"; do
   echo "Syncing provider: $p"
   git checkout upstream/main -- "providers/$p"
-
   ENTRY=$(jq --arg v "$p" '.[] | select(.value == $v)' ./upstream_manifest.json)
   if [ -n "$ENTRY" ]; then
-    jq --argjson entry "$ENTRY" '. + [$entry]' ./ordered_manifest.json > ./tmp_m.json && mv ./tmp_m.json ./ordered_manifest.json
+    jq --argjson entry "$ENTRY" '. + [$entry]' ./ordered_manifest.json > ./ordered_tmp.json && mv ./ordered_tmp.json ./ordered_manifest.json
   fi
 done
 
-# Append your custom providers at the end (if any)
+# Append custom providers at the end (if any) and save manifest.json
 jq --argjson custom "$CUSTOM" '. + $custom' ./ordered_manifest.json > manifest.json
 rm -f ./upstream_manifest.json ./ordered_manifest.json
 
