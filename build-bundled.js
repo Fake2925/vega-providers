@@ -2,7 +2,7 @@ const esbuild = require("esbuild");
 const fs = require("fs");
 const path = require("path");
 const { minify } = require("terser");
-const {createProviderHeader} = require("./provider-build-metadata");
+const {createProviderHeader, extractManifestProviders} = require("./provider-build-metadata");
 
 const SKIP_MINIFY = process.env.SKIP_MINIFY === "true";
 
@@ -19,7 +19,16 @@ const providerDirs = fs
   .map((dirent) => dirent.name);
 
 // Validate all stamps before clearing dist; never publish files with guessed versions.
-const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "manifest.json"), "utf8"));
+const loadManifest = (fileName) => {
+  const filePath = path.join(__dirname, fileName);
+  return fs.existsSync(filePath)
+    ? extractManifestProviders(JSON.parse(fs.readFileSync(filePath, "utf8")))
+    : [];
+};
+const manifest = [
+  ...loadManifest("manifest.json"),
+  ...loadManifest("manifest-nsfw.json"),
+];
 const providerHeaders = new Map(providerDirs.map(name => [
   name, createProviderHeader(manifest.find(entry => entry.value === name)),
 ]));
@@ -78,7 +87,9 @@ async function buildProvider(providerName) {
           .split(",")
           .map((entry) => {
             const match = entry.trim().match(/(\w+):\s*\(\)\s*=>\s*(\w+)/);
-            return match ? match[1] : null;
+            return match
+              ? { exportName: match[1], localName: match[2] }
+              : null;
           })
           .filter(Boolean);
 
@@ -90,7 +101,10 @@ async function buildProvider(providerName) {
 
         // Add direct exports assignments at the end
         const directExports = exportEntries
-          .map((name) => `exports.${name} = ${name};`)
+          .map(
+            ({ exportName, localName }) =>
+              `exports.${exportName} = ${localName};`,
+          )
           .join("\n");
 
         // Add the exports before the final comment
